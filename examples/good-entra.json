@@ -1,0 +1,30 @@
+{
+  "appId": "66666666-7777-8888-9999-000000000000",
+  "displayName": "Good Entra Portal",
+  "tags": ["environment:production"],
+  "isFallbackPublicClient": false,
+  "web": {
+    "redirectUris": [
+      "https://portal.example.test/signin-oidc"
+    ],
+    "implicitGrantSettings": {
+      "enableAccessTokenIssuance": false,
+      "enableIdTokenIssuance": false
+    }
+  },
+  "spa": {
+    "redirectUris": [
+      "https://spa.example.test/auth/callback"
+    ]
+  },
+  "publicClient": {
+    "redirectUris": []
+  },
+  "passwordCredentials": [
+    {
+      "keyId": "ffffffff-1111-2222-3333-444444444444",
+      "displayName": "ci-secret",
+      "hint": "abc"
+    }
+  ]
+}

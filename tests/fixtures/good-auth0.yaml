@@ -1,0 +1,22 @@
+# Auth0 a0deploy YAML fixture (clean)
+tenant:
+  friendly_name: Good YAML Tenant
+  environment: production
+clients:
+  - name: yaml-spa
+    client_id: yamlGoodSpa01
+    app_type: spa
+    oidc_conformant: true
+    token_endpoint_auth_method: none
+    grant_types: [authorization_code, refresh_token]
+    callbacks:
+      - https://app.example.test/callback
+    refresh_token:
+      rotation_type: rotating
+      expiration_type: expiring
+    jwt_configuration:
+      lifetime_in_seconds: 600
+resourceServers:
+  - name: Main API
+    identifier: https://api.example.test
+    token_lifetime: 900

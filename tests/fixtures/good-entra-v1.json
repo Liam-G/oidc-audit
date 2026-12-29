@@ -1,0 +1,18 @@
+{
+  "appId": "dddd4444-eeee-5555-ffff-666666666666",
+  "name": "Clean Entra V1 App",
+  "tags": ["prod"],
+  "allowPublicClient": false,
+  "oauth2AllowImplicitFlow": false,
+  "oauth2AllowIdTokenImplicitFlow": false,
+  "replyUrlsWithType": [
+    {"url": "https://legacy.example.test/callback", "type": "Web"}
+  ],
+  "passwordCredentials": [
+    {
+      "keyId": "77778888-9999-0000-1111-222222222222",
+      "hint": "xyz"
+    }
+  ],
+  "accessTokenLifetime": "00:15:00"
+}

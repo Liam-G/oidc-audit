@@ -1,0 +1,33 @@
+{
+  "appId": "11111111-2222-3333-4444-555555555555",
+  "displayName": "Bad Entra Portal",
+  "tags": ["environment:production"],
+  "isFallbackPublicClient": true,
+  "web": {
+    "redirectUris": [
+      "https://portal.example.test/*",
+      "http://portal.example.test/signin-oidc"
+    ],
+    "implicitGrantSettings": {
+      "enableAccessTokenIssuance": true,
+      "enableIdTokenIssuance": true
+    }
+  },
+  "spa": {
+    "redirectUris": [
+      "http://localhost:4200/callback"
+    ]
+  },
+  "publicClient": {
+    "redirectUris": [
+      "http://127.0.0.1:8080/callback"
+    ]
+  },
+  "passwordCredentials": [
+    {
+      "keyId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "displayName": "exported-secret",
+      "secretText": "deliberately-redacted-entra-secret"
+    }
+  ]
+}

@@ -35,6 +35,7 @@ class Rule:
     remediation: str
     reference: str
     reference_url: str
+    rationale: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         result = asdict(self)

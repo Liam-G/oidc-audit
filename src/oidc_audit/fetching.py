@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
+import socket
 import ssl
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from . import __version__
 from .loaders import ConfigurationError
-from .urls import is_loopback, is_loopback_url, is_secure_url
+from .urls import is_loopback, is_loopback_url, is_restricted_ip, is_secure_url
 
 MAX_RESPONSE_SIZE = 2 * 1024 * 1024
 MAX_REDIRECTS = 3
@@ -38,10 +41,38 @@ def _validate_url(url: str, *, issuer: bool = False) -> str:
     return url
 
 
+def _validate_resolved_ips(url: str, *, allow_private_ips: bool) -> None:
+    if allow_private_ips:
+        return
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if host is None:
+        raise ConfigurationError("URL must contain a hostname")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        addrinfo = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ConfigurationError(f"unable to resolve host {host}: {exc}") from exc
+    if not addrinfo:
+        raise ConfigurationError(f"host {host} resolved to no addresses")
+    for info in addrinfo:
+        raw_address = str(info[4][0]).split("%", 1)[0]
+        try:
+            address = ipaddress.ip_address(raw_address)
+        except ValueError as exc:
+            raise ConfigurationError(f"invalid IP address resolved for {host}") from exc
+        if is_restricted_ip(address):
+            raise ConfigurationError(
+                f"refusing to fetch restricted IP address for {host}; "
+                "use --allow-private-ips for private networks"
+            )
+
+
 def _request_once(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
     parsed = urlsplit(url)
     host = parsed.hostname
-    assert host is not None
+    if host is None:
+        raise ConfigurationError("URL must contain a hostname")
     port = parsed.port
     if parsed.scheme == "https":
         connection: http.client.HTTPConnection = http.client.HTTPSConnection(
@@ -58,7 +89,7 @@ def _request_once(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]
             target,
             headers={
                 "Accept": "application/json",
-                "User-Agent": "oidc-audit/0.2 (+read-only-metadata-fetch)",
+                "User-Agent": f"oidc-audit/{__version__} (+read-only-metadata-fetch)",
             },
         )
         response = connection.getresponse()
@@ -70,15 +101,24 @@ def _request_once(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]
         if len(body) > MAX_RESPONSE_SIZE:
             raise ConfigurationError(f"remote response is larger than {MAX_RESPONSE_SIZE} bytes")
         return response.status, headers, body
+    except ConfigurationError:
+        raise
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise ConfigurationError(f"unable to fetch {url}: {exc}") from exc
     finally:
         connection.close()
 
 
-def fetch_json(url: str, *, timeout: float = 10.0) -> tuple[str, dict[str, Any]]:
+def fetch_json(
+    url: str,
+    *,
+    timeout: float = 10.0,
+    allow_private_ips: bool | None = None,
+) -> tuple[str, dict[str, Any]]:
     current = _validate_url(url)
+    allow_private = is_loopback_url(current) if allow_private_ips is None else allow_private_ips
     for redirect_count in range(MAX_REDIRECTS + 1):
+        _validate_resolved_ips(current, allow_private_ips=allow_private)
         status, headers, body = _request_once(current, timeout)
         if status in {301, 302, 303, 307, 308}:
             location = headers.get("location")
@@ -100,19 +140,30 @@ def fetch_json(url: str, *, timeout: float = 10.0) -> tuple[str, dict[str, Any]]
         if not isinstance(document, dict):
             raise ConfigurationError(f"top-level JSON value from {current} must be an object")
         return current, document
-    raise AssertionError("redirect loop must return or raise")
+    raise ConfigurationError(f"too many redirects while fetching {url}")
 
 
-def fetch_issuer(issuer: str, *, timeout: float = 10.0) -> IssuerDocuments:
+def fetch_issuer(
+    issuer: str,
+    *,
+    timeout: float = 10.0,
+    allow_private_ips: bool = False,
+) -> IssuerDocuments:
     _validate_url(issuer, issuer=True)
+    local_issuer = is_loopback_url(issuer)
+    allow_private = allow_private_ips or local_issuer
     discovery_url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
-    final_discovery_url, discovery = fetch_json(discovery_url, timeout=timeout)
+    final_discovery_url, discovery = fetch_json(
+        discovery_url, timeout=timeout, allow_private_ips=allow_private
+    )
     raw_jwks_url = discovery.get("jwks_uri")
     if not isinstance(raw_jwks_url, str):
         return IssuerDocuments(issuer, final_discovery_url, discovery, None, None)
     # Plain HTTP to loopback is for local labs only: a remote issuer must not be
     # able to point the fetcher at services on the machine running the audit.
-    if not is_secure_url(raw_jwks_url, allow_loopback_http=is_loopback_url(issuer)):
+    if not is_secure_url(raw_jwks_url, allow_loopback_http=local_issuer):
         return IssuerDocuments(issuer, final_discovery_url, discovery, raw_jwks_url, None)
-    final_jwks_url, jwks = fetch_json(raw_jwks_url, timeout=timeout)
+    final_jwks_url, jwks = fetch_json(
+        raw_jwks_url, timeout=timeout, allow_private_ips=allow_private
+    )
     return IssuerDocuments(issuer, final_discovery_url, discovery, final_jwks_url, jwks)

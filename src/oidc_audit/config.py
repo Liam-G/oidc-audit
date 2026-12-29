@@ -16,6 +16,7 @@ from .loaders import ConfigurationError
 
 ALLOWED_KEYS = frozenset(
     {
+        "allow-private-ips",
         "disable",
         "fail-on",
         "format",
@@ -36,6 +37,7 @@ class AuditConfig:
     max_access_token_lifetime: int = 900
     include_keycloak_builtins: bool = False
     timeout: float = 10.0
+    allow_private_ips: bool = False
 
 
 def _string_list(value: Any, name: str) -> tuple[str, ...]:
@@ -64,6 +66,7 @@ def load_config(path: Path | None) -> AuditConfig:
     max_lifetime = section.get("max-access-token-lifetime", 900)
     include_builtins = section.get("include-keycloak-builtins", False)
     timeout = section.get("timeout", 10.0)
+    allow_private_ips = section.get("allow-private-ips", False)
     disabled = _string_list(section.get("disable", []), "disable")
     if output_format not in {"text", "json", "sarif"}:
         raise ConfigurationError("config format must be text, json, or sarif")
@@ -77,6 +80,8 @@ def load_config(path: Path | None) -> AuditConfig:
         raise ConfigurationError("config include-keycloak-builtins must be a boolean")
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
         raise ConfigurationError("config timeout must be greater than zero")
+    if not isinstance(allow_private_ips, bool):
+        raise ConfigurationError("config allow-private-ips must be a boolean")
     return AuditConfig(
         output_format=output_format,
         min_severity=min_severity,
@@ -85,4 +90,5 @@ def load_config(path: Path | None) -> AuditConfig:
         max_access_token_lifetime=max_lifetime,
         include_keycloak_builtins=include_builtins,
         timeout=float(timeout),
+        allow_private_ips=allow_private_ips,
     )

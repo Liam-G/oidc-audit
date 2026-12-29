@@ -1,0 +1,60 @@
+{
+  "tenant": {
+    "friendly_name": "Bad Auth0 Tenant",
+    "environment": "production"
+  },
+  "clients": [
+    {
+      "name": "legacy-spa",
+      "client_id": "badAuth0SpaClient01",
+      "app_type": "spa",
+      "oidc_conformant": false,
+      "token_endpoint_auth_method": "none",
+      "grant_types": [
+        "authorization_code",
+        "implicit",
+        "password",
+        "refresh_token"
+      ],
+      "callbacks": [
+        "https://spa.example.test/*",
+        "http://spa.example.test/callback",
+        "http://localhost:3000/callback"
+      ],
+      "refresh_token": {
+        "rotation_type": "non-rotating",
+        "expiration_type": "non-expiring"
+      },
+      "jwt_configuration": {
+        "alg": "RS256",
+        "lifetime_in_seconds": 3600
+      }
+    },
+    {
+      "name": "confidential-web",
+      "client_id": "badAuth0WebClient02",
+      "app_type": "regular_web",
+      "oidc_conformant": true,
+      "token_endpoint_auth_method": "client_secret_post",
+      "grant_types": [
+        "authorization_code"
+      ],
+      "callbacks": [
+        "https://web.example.test/callback"
+      ],
+      "client_secret": "deliberately-redacted-auth0-secret",
+      "jwt_configuration": {
+        "alg": "RS256",
+        "lifetime_in_seconds": 900
+      }
+    }
+  ],
+  "resourceServers": [
+    {
+      "name": "Orders API",
+      "identifier": "https://api.example.test/orders",
+      "token_lifetime": 7200,
+      "token_lifetime_for_web": 3600
+    }
+  ]
+}

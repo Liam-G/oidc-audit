@@ -1,11 +1,13 @@
 # oidc-audit — plan
 
 A configuration auditor for **your own** OAuth 2.0 / OpenID Connect setup.
-It reads identity-provider metadata, published keys, and client configuration
-exports, and reports deviations from current best practice (RFC 9700, the
-OAuth 2.0 Security BCP) as text, JSON or SARIF — so it can gate a CI pipeline.
+It reads identity-provider metadata, published keys, client configuration
+exports (Keycloak, Auth0, Microsoft Entra ID), and sample tokens, and reports
+deviations from current best practice (RFC 9700, RFC 8725, RFC 8414) as text,
+JSON, or SARIF — so it can gate a CI pipeline.
 
-Sibling to `jwt-audit`: same conventions, same report formats, same exit codes.
+Sibling to `jwt-audit` and `webauthn-audit`: same conventions, same report
+formats, same exit codes.
 
 Positioning: the existing tools are a Burp extension (needs Burp, not CI) or a
 module inside a broader scanner. Nothing is a standalone, offline-first,
@@ -21,32 +23,11 @@ CI-friendly *config linter* for OIDC. That's the gap.
 - [x] Same exit codes: `0` clean, `2` findings, `1` config/operational error
 - [x] Same report rules: never write secrets, client secrets or tokens into reports
 
-Suggested layout:
+## 2. Rules
 
-```
-src/oidc_audit/
-  cli.py          # argparse, subcommands
-  models.py       # Finding, Severity, Rule (copy/adapt from jwt-audit)
-  reporting.py    # text / json / sarif (copy from jwt-audit, change tool name + rule ids)
-  loaders/
-    discovery.py  # .well-known/openid-configuration (file or URL)
-    jwks.py       # JWKS (file or URL)
-    keycloak.py   # Keycloak realm export JSON
-    generic.py    # a small YAML/JSON schema for "any IdP" client lists
-  rules/
-    metadata.py   # rules on the discovery document
-    keys.py       # rules on the JWKS
-    clients.py    # rules on client registrations
-    tokens.py     # rules on sample ID/access tokens (reuse jwt-audit inspector)
-tests/
-  fixtures/       # good + bad example configs, one per rule
-```
-
-## 2. Rules for v0.1 (all offline, no network traffic)
-
-Every rule gets: an id (`OIDC-META-001`…), severity, one-line message,
-remediation text, and the RFC section it comes from. The RFC reference is what
-makes the tool credible — do this from day one.
+Every rule gets: an id (`OIDC-META-001`…, `OIDC-KEY-001`…, `OIDC-CLIENT-001`…,
+`OIDC-TOK-001`…), severity, one-line message, detailed rationale, remediation
+text, and the RFC section it comes from.
 
 ### Discovery document (RFC 8414, RFC 9700)
 - [x] `issuer` does not match the URL it was loaded from
@@ -66,21 +47,23 @@ makes the tool credible — do this from day one.
 - [x] missing `kid`, duplicate `kid`s
 - [x] missing `use` / `alg`
 
-### Client registrations (Keycloak realm export first)
+### Client registrations (Keycloak, Auth0, Microsoft Entra ID)
 - [x] wildcard redirect URIs (`*`, `https://app.example/*`)
 - [x] `http://` redirect URIs that are not loopback (RFC 8252 allows loopback for native apps)
-- [x] `localhost` redirect URIs in a realm marked as production
-- [x] public client without PKCE enforced (`pkce.code.challenge.method` not `S256`)
-- [x] implicit flow enabled on a client
-- [x] direct access grants (password grant) enabled
+- [x] `localhost` redirect URIs in a realm/tenant/app marked as production
+- [x] public client without PKCE enforced (`pkce.code.challenge.method` not `S256`, Auth0 `oidc_conformant=false` / `token_endpoint_auth_method=none`)
+- [x] implicit flow enabled on a client (Keycloak, Auth0, Entra ID v1 & v2)
+- [x] direct access grants / password grant / fallback public client flows enabled
 - [x] access-token lifetime above a threshold (configurable, default 15 min)
 - [x] refresh-token rotation disabled for public clients
 - [x] client secret present in the export → warn that the export itself is sensitive
 
-### Sample tokens (optional input, reuse jwt-audit's inspector)
-- [ ] missing `exp` / `iss` / `aud` / `azp`
-- [ ] `alg` not in the IdP's advertised list
-- [ ] lifetime longer than the configured threshold
+### Sample tokens (offline stdlib JWS decoding)
+- [x] `alg=none` or unsigned token (`OIDC-TOK-001`)
+- [x] `alg` not in the IdP's advertised list (`OIDC-TOK-002`)
+- [x] missing `exp` / `iss` / `aud` (`OIDC-TOK-003`..`005`)
+- [x] `iss` mismatch against discovery metadata (`OIDC-TOK-006`)
+- [x] lifetime (`exp - iat`) longer than the configured threshold (`OIDC-TOK-007`)
 
 ## 3. CLI
 
@@ -88,60 +71,46 @@ makes the tool credible — do this from day one.
 # fully offline: files you exported from your own IdP
 oidc-audit lint --discovery openid-configuration.json --jwks jwks.json
 oidc-audit lint --keycloak realm-export.json --format sarif --output oidc.sarif
+oidc-audit lint --auth0 tenant.yaml
+oidc-audit lint --entra app-manifest.json
+oidc-audit lint --discovery openid-configuration.json --token-file sample.jwt
 
-# fetch metadata + JWKS from your own IdP (read-only GETs, nothing else)
+# fetch metadata + JWKS from your own IdP (read-only GETs, SSRF-hardened)
 oidc-audit lint --issuer https://login.staging.example.test/realms/main
 
 # compare two exports and fail only on regressions
 oidc-audit diff --baseline realm-2026-09.json --current realm-export.json
+oidc-audit diff --provider auth0 --baseline tenant-old.yaml --current tenant-new.yaml
 
-# list rules with their RFC references
+# list rules or explain a single rule in depth
 oidc-audit rules
+oidc-audit explain OIDC-CLIENT-001
 ```
-
-Flags to carry over from jwt-audit's style: `--format text|json|sarif`,
-`--output`, `--min-severity`, `--disable RULE_ID`, `--config oidc-audit.toml`.
 
 ## 4. Test lab
 
 - [x] `examples/docker-compose.yml` with a local Keycloak and a deliberately
       misconfigured realm (`examples/bad-realm.json`) plus a clean one
       (`examples/good-realm.json`)
-- [x] Unit tests use only fixture files — no network, same rule as jwt-audit
-- [ ] One focused "bad" fixture per rule
-- [x] One clean fixture that must produce zero findings (that's the false-positive test)
+- [x] Clean and misconfigured fixtures for Keycloak, Auth0 (JSON & YAML),
+      and Microsoft Entra ID (v1 & Graph v2)
+- [x] Unit tests use only fixture files and mocks — no live network
+- [x] Clean fixtures that produce zero findings (false-positive gates)
 
 ## 5. Milestones
 
-| Version | Scope |
-|---|---|
-| 0.1 | Offline lint: discovery + JWKS + Keycloak export; text/JSON/SARIF; RFC refs |
-| 0.2 | `--issuer` URL fetch (read-only), `diff` mode, `oidc-audit.toml` config |
-| 0.3 | More export formats: Entra ID app manifest, Auth0 (`a0deploy` export), Okta, authentik |
-| 0.4 | GitHub Action (`uses: Liam-G/oidc-audit@v0`) that uploads SARIF to code scanning |
-| later | Shared `audit-core` package with jwt-audit (models + reporting), Debian packaging like jwt-audit |
+| Version | Scope | Status |
+|---|---|---|
+| 0.1 | Offline lint: discovery + JWKS + Keycloak export; text/JSON/SARIF; RFC refs | Done |
+| 0.2 | `--issuer` URL fetch (read-only), `diff` mode, `oidc-audit.toml` config | Done |
+| 0.3 | Auth0 (`a0deploy` JSON/YAML), Entra ID (v1/v2), offline token audit, `explain`, SSRF hardening, GitHub Action & PyPI release workflow | Done |
+| 0.4 | Additional IdP loaders (Okta, authentik), rule docs site | Planned |
+| later | Shared `audit-core` package with `jwt-audit` and `webauthn-audit`, Debian packaging | Planned |
 
-Implemented through v0.2: read-only issuer fetching, regression-only diffing,
-and `oidc-audit.toml` policy configuration are covered by offline tests.
+## 6. Ideas / extras
 
-## 6. Ideas / extras that would make it stand out
-
-- **Diff mode is the killer feature.** Teams change IdP settings by hand in an admin UI;
-  nobody notices when someone adds a wildcard redirect URI. Export nightly, diff
-  against a committed baseline, fail CI on regressions.
-- **Score + badge**: an "OIDC hygiene" score per realm, shields.io badge for READMEs.
-- **Rule docs site**: one page per rule (why, RFC section, how to fix in Keycloak / Entra / Auth0).
-  Good SEO, and it's what people link to.
-- **`--explain RULE_ID`** prints the rule doc in the terminal.
-- **Swiss/EU angle**: lots of public-sector and enterprise setups here run Keycloak.
-  A blog post on webcracy.ch, "The 10 Keycloak settings we see wrong most often",
-  launches the tool.
-- **Cross-promote with jwt-audit**: each README links the other; a combined
-  "auth audit" section in your GitHub profile README.
-
-## 7. Before publishing
-
-- [x] README with a 30-second quickstart using the bundled bad realm
-- [ ] Screenshot of SARIF findings in GitHub code scanning
-- [ ] CHANGELOG, tag `v0.1.0`, publish to PyPI
-- [ ] Post: r/netsec, r/KeyCloak, Hacker News "Show HN"
+- [x] **`explain` / `--explain RULE_ID`** prints the rule rationale, RFC reference, and remediation in the terminal.
+- [x] **Composite GitHub Action (`action.yml`)** with SARIF upload to GitHub Code Scanning.
+- [x] **Cross-promote the Webcracy Auth Audit Suite**: `jwt-audit`, `oidc-audit`, and `webauthn-audit`.
+- [ ] **Score + badge**: an "OIDC hygiene" score per realm, shields.io badge for READMEs.
+- [ ] **Rule docs site**: one page per rule (why, RFC section, how to fix in Keycloak / Entra / Auth0).

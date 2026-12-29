@@ -1,0 +1,30 @@
+# Auth0 a0deploy YAML fixture (misconfigured)
+tenant:
+  friendly_name: Bad YAML Tenant
+  environment: production
+clients:
+  - name: yaml-spa
+    client_id: yamlSpa01
+    app_type: spa
+    oidc_conformant: false
+    token_endpoint_auth_method: none
+    grant_types:
+      - authorization_code
+      - implicit
+      - http://auth0.com/oauth/grant-type/password-realm
+      - refresh_token
+    callbacks:
+      - https://app.example.test/*
+      - http://app.example.test/cb
+      - http://localhost:3000/cb
+    refresh_token:
+      rotation_type: non-rotating
+    jwt_configuration:
+      lifetime_in_seconds: 1800
+  - name: yaml-web
+    client_id: yamlWeb02
+    app_type: regular_web
+    token_endpoint_auth_method: none
+    client_secret: leaked-yaml-secret-value
+    callbacks:
+      - https://web.example.test/cb

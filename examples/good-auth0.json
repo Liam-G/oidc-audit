@@ -1,0 +1,56 @@
+{
+  "tenant": {
+    "friendly_name": "Good Auth0 Tenant",
+    "environment": "production"
+  },
+  "clients": [
+    {
+      "name": "modern-spa",
+      "client_id": "goodAuth0SpaClient01",
+      "app_type": "spa",
+      "oidc_conformant": true,
+      "token_endpoint_auth_method": "none",
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "callbacks": [
+        "https://spa.example.test/callback"
+      ],
+      "refresh_token": {
+        "rotation_type": "rotating",
+        "expiration_type": "expiring"
+      },
+      "jwt_configuration": {
+        "alg": "RS256",
+        "lifetime_in_seconds": 900
+      }
+    },
+    {
+      "name": "confidential-web",
+      "client_id": "goodAuth0WebClient02",
+      "app_type": "regular_web",
+      "oidc_conformant": true,
+      "token_endpoint_auth_method": "client_secret_post",
+      "grant_types": [
+        "authorization_code"
+      ],
+      "callbacks": [
+        "https://web.example.test/callback"
+      ],
+      "client_secret": "##WEB_CLIENT_SECRET##",
+      "jwt_configuration": {
+        "alg": "RS256",
+        "lifetime_in_seconds": 600
+      }
+    }
+  ],
+  "resourceServers": [
+    {
+      "name": "Orders API",
+      "identifier": "https://api.example.test/orders",
+      "token_lifetime": 900,
+      "token_lifetime_for_web": 600
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "appId": "aaaa1111-bbbb-2222-cccc-333333333333",
+  "name": "Legacy Entra V1 App",
+  "tags": ["prod"],
+  "allowPublicClient": true,
+  "oauth2AllowImplicitFlow": true,
+  "oauth2AllowIdTokenImplicitFlow": true,
+  "replyUrlsWithType": [
+    {"url": "https://legacy.example.test/*", "type": "Web"},
+    {"url": "http://legacy.example.test/callback", "type": "Web"},
+    {"url": "http://localhost:5000/callback", "type": "Spa"}
+  ],
+  "passwordCredentials": [
+    {
+      "keyId": "11112222-3333-4444-5555-666666666666",
+      "value": "deliberately-redacted-v1-secret"
+    }
+  ],
+  "accessTokenLifetime": "01:30:00"
+}

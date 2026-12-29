@@ -26,11 +26,13 @@ disable = ["OIDC-CLIENT-001"]
 max-access-token-lifetime = 7200
 include-keycloak-builtins = false
 timeout = 2.5
+allow-private-ips = true
 """.strip(),
         encoding="utf-8",
     )
     loaded = load_config(config)
     assert loaded.timeout == 2.5
+    assert loaded.allow_private_ips is True
     bad = str(ROOT / "examples" / "bad-realm.json")
     assert cli.run(["lint", "--keycloak", bad, "--config", str(config)]) == 2
     report = json.loads(capsys.readouterr().out)
@@ -51,6 +53,7 @@ timeout = 2.5
         "[oidc-audit]\nmax-access-token-lifetime = 0",
         "[oidc-audit]\ninclude-keycloak-builtins = 'yes'",
         "[oidc-audit]\ntimeout = 0",
+        "[oidc-audit]\nallow-private-ips = 'yes'",
     ],
 )
 def test_invalid_configs(content: str, tmp_path: Path) -> None:
