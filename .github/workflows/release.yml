@@ -22,6 +22,10 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,6 +48,9 @@ jobs:
           python -m venv "${RUNNER_TEMP}/wheel"
           "${RUNNER_TEMP}/wheel/bin/pip" install --quiet dist/*.whl
           test "$("${RUNNER_TEMP}/wheel/bin/oidc-audit" --version)" = "oidc-audit ${TAG_NAME#v}"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
       - uses: actions/upload-artifact@v7
         with:
           name: dist

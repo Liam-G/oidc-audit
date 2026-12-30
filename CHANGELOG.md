@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+- Release files carry a build provenance attestation (`gh attestation verify`).
+
 ## 0.3.2 - 2026-12-30
 
 - Token lifetimes that cannot be read as a number of seconds, such as `24h` or
