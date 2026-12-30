@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import re
+import sys
 from typing import Any
-from urllib.parse import urlsplit
 
 from ..catalog import RULES
 from ..loaders import ConfigurationError
 from ..models import Finding
-from ..urls import is_loopback
+from ..urls import is_loopback, split_url
 
 KEYCLOAK_BUILTIN_CLIENT_IDS = frozenset(
     {
@@ -42,6 +43,25 @@ AUTH0_CLIENT_KEYS = frozenset(
     }
 )
 
+ENTRA_APP_KEYS = frozenset(
+    {
+        "allowPublicClient",
+        "appId",
+        "displayName",
+        "identifierUris",
+        "isFallbackPublicClient",
+        "oauth2AllowIdTokenImplicitFlow",
+        "oauth2AllowImplicitFlow",
+        "passwordCredentials",
+        "publicClient",
+        "replyUrls",
+        "replyUrlsWithType",
+        "signInAudience",
+        "spa",
+        "web",
+    }
+)
+
 PRODUCTION_MARKERS = frozenset(
     {
         "prod",
@@ -54,6 +74,34 @@ PRODUCTION_MARKERS = frozenset(
 )
 
 TIMESPAN_PATTERN = re.compile(r"^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2})$")
+
+
+def _object(value: Any, source: str, path: str) -> dict[str, Any]:
+    """An optional object. Anything else is an error: skipping it would hide findings."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigurationError(f"{source}: {path} must be an object")
+    return value
+
+
+def _objects(value: Any, source: str, path: str) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ConfigurationError(f"{source}: {path} must be an array")
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ConfigurationError(f"{source}: {path}[{index}] must be an object")
+    return value
+
+
+def _strings(value: Any, source: str, path: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigurationError(f"{source}: {path} must be an array of strings")
+    return value
 
 
 def _env_is_production(marker: Any) -> bool:
@@ -69,10 +117,11 @@ def _is_production(realm: dict[str, Any]) -> bool:
 def _resolve_redirect(redirect: str, root_url: Any) -> str:
     """Keycloak resolves a relative redirect URI against the client's root URL;
     without an absolute one it stays on Keycloak's own origin."""
-    parsed = urlsplit(redirect)
-    if parsed.scheme or parsed.netloc or not isinstance(root_url, str):
+    parsed = split_url(redirect)
+    if parsed is None or parsed.scheme or parsed.netloc or not isinstance(root_url, str):
         return redirect
-    if urlsplit(root_url).scheme not in {"http", "https"}:
+    root = split_url(root_url)
+    if root is None or root.scheme not in {"http", "https"}:
         return redirect
     return root_url.rstrip("/") + "/" + redirect.lstrip("/")
 
@@ -82,6 +131,8 @@ def _integer(value: Any, fallback: int) -> int:
         return fallback
     try:
         return int(value)
+    except OverflowError:
+        return sys.maxsize
     except (TypeError, ValueError):
         return fallback
 
@@ -91,9 +142,11 @@ def _optional_seconds(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) else sys.maxsize
     if isinstance(value, str):
         stripped = value.strip()
-        if stripped.isdigit():
+        if re.fullmatch(r"[0-9]{1,18}", stripped):
             return int(stripped)
         match = TIMESPAN_PATTERN.match(stripped)
         if match:
@@ -127,7 +180,7 @@ def _check_redirect_uri(
     production: bool,
     client_identity: str,
 ) -> None:
-    parsed = urlsplit(resolved)
+    parsed = split_url(resolved)
     if "*" in redirect:
         findings.append(
             Finding(
@@ -137,6 +190,17 @@ def _check_redirect_uri(
                 identity=f"{client_identity}:redirect:{redirect}",
             )
         )
+    if parsed is None:
+        findings.append(
+            Finding(
+                RULES["OIDC-CLIENT-002"],
+                source,
+                redirect_path,
+                "A client redirect URI cannot be parsed as a URL.",
+                identity=f"{client_identity}:redirect:{redirect}",
+            )
+        )
+        return
     loopback = is_loopback(parsed.hostname)
     if parsed.scheme == "http" and not loopback:
         findings.append(
@@ -165,39 +229,37 @@ def audit_keycloak(
     *,
     include_builtin_clients: bool = False,
 ) -> list[Finding]:
-    clients = realm.get("clients")
-    if not isinstance(clients, list):
-        return []
+    if not isinstance(realm.get("clients"), list):
+        raise ConfigurationError(
+            f"{source} is not a Keycloak realm export with clients: it has no clients array"
+        )
+    clients = _objects(realm["clients"], source, "$.clients")
     findings: list[Finding] = []
     production = _is_production(realm)
     realm_lifetime = _integer(realm.get("accessTokenLifespan"), 300)
     rotate_refresh = realm.get("revokeRefreshToken") is True
-    for index, raw_client in enumerate(clients):
-        if not isinstance(raw_client, dict):
-            continue
-        client: dict[str, Any] = raw_client
-        if not include_builtin_clients and client.get("clientId") in KEYCLOAK_BUILTIN_CLIENT_IDS:
-            continue
+    for index, client in enumerate(clients):
         path = f"$.clients[{index}]"
         raw_client_id = client.get("clientId")
+        if (
+            not include_builtin_clients
+            and isinstance(raw_client_id, str)
+            and raw_client_id in KEYCLOAK_BUILTIN_CLIENT_IDS
+        ):
+            continue
         client_identity = raw_client_id if isinstance(raw_client_id, str) else f"index:{index}"
-        attributes = client.get("attributes", {})
-        if not isinstance(attributes, dict):
-            attributes = {}
-        redirects = client.get("redirectUris", [])
-        if isinstance(redirects, list):
-            for redirect_index, redirect in enumerate(redirects):
-                if not isinstance(redirect, str):
-                    continue
-                _check_redirect_uri(
-                    findings,
-                    source=source,
-                    redirect_path=f"{path}.redirectUris[{redirect_index}]",
-                    redirect=redirect,
-                    resolved=_resolve_redirect(redirect, client.get("rootUrl")),
-                    production=production,
-                    client_identity=client_identity,
-                )
+        attributes = _object(client.get("attributes"), source, f"{path}.attributes")
+        redirects = _strings(client.get("redirectUris"), source, f"{path}.redirectUris")
+        for redirect_index, redirect in enumerate(redirects):
+            _check_redirect_uri(
+                findings,
+                source=source,
+                redirect_path=f"{path}.redirectUris[{redirect_index}]",
+                redirect=redirect,
+                resolved=_resolve_redirect(redirect, client.get("rootUrl")),
+                production=production,
+                client_identity=client_identity,
+            )
         public = client.get("publicClient") is True
         browser_flow = client.get("standardFlowEnabled", True) is True
         if public and browser_flow and attributes.get("pkce.code.challenge.method") != "S256":
@@ -239,10 +301,8 @@ def audit_keycloak(
                     identity=client_identity,
                 )
             )
-        offline_access = client.get("defaultClientScopes", [])
-        can_refresh = browser_flow or (
-            isinstance(offline_access, list) and "offline_access" in offline_access
-        )
+        scopes = _strings(client.get("defaultClientScopes"), source, f"{path}.defaultClientScopes")
+        can_refresh = browser_flow or "offline_access" in scopes
         if public and can_refresh and not rotate_refresh:
             findings.append(
                 Finding(RULES["OIDC-CLIENT-008"], source, path, identity=client_identity)
@@ -278,72 +338,65 @@ def audit_auth0(
 ) -> list[Finding]:
     """Audit an Auth0 a0deploy tenant export (JSON/YAML), client list, or single client object."""
     production = False
-    resource_servers: list[Any] = []
+    resource_servers: list[dict[str, Any]] = []
     if isinstance(document, list):
-        clients: list[Any] = document
+        clients = _objects(document, source, "$")
         indexed = True
         prefix = "$"
     elif isinstance(document, dict):
         production = _auth0_is_production(document)
-        raw_apis = document.get("resourceServers")
-        if isinstance(raw_apis, list):
-            resource_servers = raw_apis
+        resource_servers = _objects(document.get("resourceServers"), source, "$.resourceServers")
         if "clients" in document:
-            raw_clients = document.get("clients")
-            clients = raw_clients if isinstance(raw_clients, list) else []
+            clients = _objects(document["clients"], source, "$.clients")
             indexed = True
             prefix = "$.clients"
         elif AUTH0_CLIENT_KEYS.intersection(document):
             clients = [document]
             indexed = False
             prefix = "$"
-        else:
+        elif "resourceServers" in document:
             clients = []
             indexed = True
             prefix = "$.clients"
+        else:
+            raise ConfigurationError(
+                f"{source} is not an Auth0 export: it has no clients or resourceServers, "
+                "and it is not a single client"
+            )
     else:
-        raise ConfigurationError("Auth0 export must be a JSON/YAML object or array of clients")
+        raise ConfigurationError(
+            f"{source}: Auth0 export must be a JSON/YAML object or array of clients"
+        )
 
     findings: list[Finding] = []
-    for index, raw_client in enumerate(clients):
-        if not isinstance(raw_client, dict):
-            continue
-        client: dict[str, Any] = raw_client
+    for index, client in enumerate(clients):
+        if "name" not in client and not AUTH0_CLIENT_KEYS.intersection(client):
+            raise ConfigurationError(f"{source}: {prefix}[{index}] is not an Auth0 client")
         if client.get("global") is True and client.get("name") == "All Applications":
             continue
         path = f"{prefix}[{index}]" if indexed else "$"
         raw_id = client.get("client_id") or client.get("name")
         client_identity = raw_id if isinstance(raw_id, str) and raw_id else f"index:{index}"
 
-        callbacks = client.get("callbacks", [])
-        if isinstance(callbacks, list):
-            for cb_index, callback in enumerate(callbacks):
-                if not isinstance(callback, str):
-                    continue
-                _check_redirect_uri(
-                    findings,
-                    source=source,
-                    redirect_path=f"{path}.callbacks[{cb_index}]",
-                    redirect=callback,
-                    resolved=callback,
-                    production=production,
-                    client_identity=client_identity,
-                )
+        callbacks = _strings(client.get("callbacks"), source, f"{path}.callbacks")
+        for cb_index, callback in enumerate(callbacks):
+            _check_redirect_uri(
+                findings,
+                source=source,
+                redirect_path=f"{path}.callbacks[{cb_index}]",
+                redirect=callback,
+                resolved=callback,
+                production=production,
+                client_identity=client_identity,
+            )
 
         auth_method = client.get("token_endpoint_auth_method")
         app_type = client.get("app_type")
         is_public = auth_method == "none" or (
-            app_type in {"spa", "native"} and auth_method in {None, "none"}
+            app_type in ("spa", "native") and auth_method in (None, "none")
         )
-        raw_grants = client.get("grant_types", [])
-        grants = (
-            [item for item in raw_grants if isinstance(item, str)]
-            if isinstance(raw_grants, list)
-            else []
-        )
-        uses_auth_code = "authorization_code" in grants or (
-            not grants and isinstance(callbacks, list) and bool(callbacks)
-        )
+        grants = _strings(client.get("grant_types"), source, f"{path}.grant_types")
+        uses_auth_code = "authorization_code" in grants or (not grants and bool(callbacks))
         pkce_method = client.get("code_challenge_method") or client.get(
             "pkce_code_challenge_method"
         )
@@ -399,12 +452,8 @@ def audit_auth0(
                 )
             )
 
-        jwt_config = client.get("jwt_configuration")
-        jwt_lifetime = (
-            _optional_seconds(jwt_config.get("lifetime_in_seconds"))
-            if isinstance(jwt_config, dict)
-            else None
-        )
+        jwt_config = _object(client.get("jwt_configuration"), source, f"{path}.jwt_configuration")
+        jwt_lifetime = _optional_seconds(jwt_config.get("lifetime_in_seconds"))
         client_token_lifetime = _optional_seconds(client.get("token_lifetime"))
         if client_token_lifetime is not None and client_token_lifetime > max_access_token_lifetime:
             findings.append(
@@ -453,10 +502,7 @@ def audit_auth0(
                 )
             )
 
-    for api_index, raw_api in enumerate(resource_servers):
-        if not isinstance(raw_api, dict):
-            continue
-        api: dict[str, Any] = raw_api
+    for api_index, api in enumerate(resource_servers):
         api_id = api.get("identifier") or api.get("name") or f"index:{api_index}"
         for field in ("token_lifetime", "token_lifetime_for_web"):
             lifetime = _optional_seconds(api.get(field))
@@ -491,13 +537,13 @@ def audit_entra(
     """Audit Microsoft Entra ID (Azure AD) v1 or Microsoft Graph v2 app registration manifests."""
     top_production = False
     if isinstance(document, list):
-        apps: list[Any] = document
+        apps = _objects(document, source, "$")
         indexed = True
         prefix = "$"
     elif isinstance(document, dict):
         top_production = _env_is_production(document.get("environment"))
         if isinstance(document.get("value"), list):
-            apps = document["value"]
+            apps = _objects(document["value"], source, "$.value")
             indexed = True
             prefix = "$.value"
         else:
@@ -505,65 +551,59 @@ def audit_entra(
             indexed = False
             prefix = "$"
     else:
-        raise ConfigurationError("Entra ID manifest must be a JSON object or array of applications")
+        raise ConfigurationError(
+            f"{source}: Entra ID manifest must be a JSON object or array of applications"
+        )
 
     findings: list[Finding] = []
-    for index, raw_app in enumerate(apps):
-        if not isinstance(raw_app, dict):
-            continue
-        app: dict[str, Any] = raw_app
+    for index, app in enumerate(apps):
         base = f"{prefix}[{index}]" if indexed else "$"
+        if not ENTRA_APP_KEYS.intersection(app):
+            raise ConfigurationError(f"{source}: {base} is not an Entra ID application manifest")
         raw_id = app.get("appId") or app.get("displayName") or app.get("name")
         app_identity = raw_id if isinstance(raw_id, str) and raw_id else f"index:{index}"
         production = _entra_is_production(app, top_production)
 
         # v1 replyUrlsWithType and legacy replyUrls
-        reply_urls_with_type = app.get("replyUrlsWithType", [])
-        if isinstance(reply_urls_with_type, list):
-            for uri_index, entry in enumerate(reply_urls_with_type):
-                if isinstance(entry, dict) and isinstance(entry.get("url"), str):
-                    url = entry["url"]
-                    _check_redirect_uri(
-                        findings,
-                        source=source,
-                        redirect_path=f"{base}.replyUrlsWithType[{uri_index}].url",
-                        redirect=url,
-                        resolved=url,
-                        production=production,
-                        client_identity=app_identity,
-                    )
-        legacy_reply_urls = app.get("replyUrls", [])
-        if isinstance(legacy_reply_urls, list):
-            for uri_index, url in enumerate(legacy_reply_urls):
-                if isinstance(url, str):
-                    _check_redirect_uri(
-                        findings,
-                        source=source,
-                        redirect_path=f"{base}.replyUrls[{uri_index}]",
-                        redirect=url,
-                        resolved=url,
-                        production=production,
-                        client_identity=app_identity,
-                    )
+        typed_path = f"{base}.replyUrlsWithType"
+        redirects = [
+            (f"{typed_path}[{uri_index}].url", entry.get("url"))
+            for uri_index, entry in enumerate(
+                _objects(app.get("replyUrlsWithType"), source, typed_path)
+            )
+        ]
+        legacy_path = f"{base}.replyUrls"
+        redirects += [
+            (f"{legacy_path}[{uri_index}]", url)
+            for uri_index, url in enumerate(_strings(app.get("replyUrls"), source, legacy_path))
+        ]
 
         # v2 web / spa / publicClient redirectUris
         for section_name in ("web", "spa", "publicClient"):
-            section = app.get(section_name)
-            if not isinstance(section, dict):
+            section_path = f"{base}.{section_name}"
+            raw_section = app.get(section_name)
+            if section_name == "publicClient" and isinstance(raw_section, bool):
+                # Azure AD Graph used this name for a flag.
                 continue
-            redirects = section.get("redirectUris", [])
-            if isinstance(redirects, list):
-                for uri_index, url in enumerate(redirects):
-                    if isinstance(url, str):
-                        _check_redirect_uri(
-                            findings,
-                            source=source,
-                            redirect_path=f"{base}.{section_name}.redirectUris[{uri_index}]",
-                            redirect=url,
-                            resolved=url,
-                            production=production,
-                            client_identity=app_identity,
-                        )
+            section = _object(raw_section, source, section_path)
+            uris = _strings(section.get("redirectUris"), source, f"{section_path}.redirectUris")
+            redirects += [
+                (f"{section_path}.redirectUris[{uri_index}]", url)
+                for uri_index, url in enumerate(uris)
+            ]
+
+        for redirect_path, url in redirects:
+            if not isinstance(url, str):
+                raise ConfigurationError(f"{source}: {redirect_path} must be a string")
+            _check_redirect_uri(
+                findings,
+                source=source,
+                redirect_path=redirect_path,
+                redirect=url,
+                resolved=url,
+                production=production,
+                client_identity=app_identity,
+            )
 
         # v1 implicit grant flags
         if app.get("oauth2AllowImplicitFlow") is True:
@@ -588,30 +628,29 @@ def audit_entra(
             )
 
         # v2 web.implicitGrantSettings
-        web = app.get("web")
-        if isinstance(web, dict):
-            implicit_settings = web.get("implicitGrantSettings")
-            if isinstance(implicit_settings, dict):
-                if implicit_settings.get("enableAccessTokenIssuance") is True:
-                    findings.append(
-                        Finding(
-                            RULES["OIDC-CLIENT-005"],
-                            source,
-                            f"{base}.web.implicitGrantSettings.enableAccessTokenIssuance",
-                            "Implicit access-token issuance is enabled in implicitGrantSettings.",
-                            identity=f"{app_identity}:implicit:access_token",
-                        )
-                    )
-                if implicit_settings.get("enableIdTokenIssuance") is True:
-                    findings.append(
-                        Finding(
-                            RULES["OIDC-CLIENT-005"],
-                            source,
-                            f"{base}.web.implicitGrantSettings.enableIdTokenIssuance",
-                            "Implicit ID-token issuance is enabled in implicitGrantSettings.",
-                            identity=f"{app_identity}:implicit:id_token",
-                        )
-                    )
+        web = _object(app.get("web"), source, f"{base}.web")
+        implicit_path = f"{base}.web.implicitGrantSettings"
+        implicit_settings = _object(web.get("implicitGrantSettings"), source, implicit_path)
+        if implicit_settings.get("enableAccessTokenIssuance") is True:
+            findings.append(
+                Finding(
+                    RULES["OIDC-CLIENT-005"],
+                    source,
+                    f"{implicit_path}.enableAccessTokenIssuance",
+                    "Implicit access-token issuance is enabled in implicitGrantSettings.",
+                    identity=f"{app_identity}:implicit:access_token",
+                )
+            )
+        if implicit_settings.get("enableIdTokenIssuance") is True:
+            findings.append(
+                Finding(
+                    RULES["OIDC-CLIENT-005"],
+                    source,
+                    f"{implicit_path}.enableIdTokenIssuance",
+                    "Implicit ID-token issuance is enabled in implicitGrantSettings.",
+                    identity=f"{app_identity}:implicit:id_token",
+                )
+            )
 
         # Fallback public client / legacy ROPC flows
         if app.get("isFallbackPublicClient") is True:
@@ -638,22 +677,20 @@ def audit_entra(
             )
 
         # Embedded credentials in passwordCredentials
-        password_credentials = app.get("passwordCredentials", [])
-        if isinstance(password_credentials, list):
-            for cred_index, raw_cred in enumerate(password_credentials):
-                if not isinstance(raw_cred, dict):
-                    continue
-                cred_id = raw_cred.get("keyId") or cred_index
-                for field in ("secretText", "value"):
-                    if _is_embedded_secret(raw_cred.get(field)):
-                        findings.append(
-                            Finding(
-                                RULES["OIDC-CLIENT-009"],
-                                source,
-                                f"{base}.passwordCredentials[{cred_index}].{field}",
-                                identity=f"{app_identity}:passwordCredentials:{cred_id}:{field}",
-                            )
+        credentials_path = f"{base}.passwordCredentials"
+        credentials = _objects(app.get("passwordCredentials"), source, credentials_path)
+        for cred_index, credential in enumerate(credentials):
+            cred_id = credential.get("keyId") or cred_index
+            for field in ("secretText", "value"):
+                if _is_embedded_secret(credential.get(field)):
+                    findings.append(
+                        Finding(
+                            RULES["OIDC-CLIENT-009"],
+                            source,
+                            f"{credentials_path}[{cred_index}].{field}",
+                            identity=f"{app_identity}:passwordCredentials:{cred_id}:{field}",
                         )
+                    )
 
         # Optional accessTokenLifetime
         lifetime = _optional_seconds(app.get("accessTokenLifetime"))

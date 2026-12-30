@@ -26,12 +26,18 @@ def load_text_file(path: Path, *, max_size: int = MAX_INPUT_SIZE) -> str:
         raise ConfigurationError(f"cannot read {path}: {exc}") from exc
 
 
-def load_json_value(path: Path) -> Any:
-    raw = load_text_file(path)
+def decode_json(raw: str | bytes, label: str) -> Any:
+    """Parse untrusted JSON; ValueError also covers bad UTF-8 and oversized integers."""
     try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError(f"invalid JSON in {path}: {exc}") from exc
+        return json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
+    except ValueError as exc:
+        raise ConfigurationError(f"{label}: {exc}") from exc
+    except RecursionError as exc:
+        raise ConfigurationError(f"{label}: nested too deeply") from exc
+
+
+def load_json_value(path: Path) -> Any:
+    return decode_json(load_text_file(path), f"invalid JSON in {path}")
 
 
 def load_json_object(path: Path) -> dict[str, Any]:

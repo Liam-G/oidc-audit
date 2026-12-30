@@ -204,10 +204,10 @@ def test_auth0_supports_client_list_single_client_and_edge_cases() -> None:
             "token_endpoint_auth_method": "none",
             "client_secret": "@@PLACEHOLDER@@",
         },
-        None,
     ]
     assert ids(audit_auth0(client_list, "list.json")) == {"OIDC-CLIENT-004"}
-    assert audit_auth0({"tenant": {"friendly_name": "empty"}}, "empty.json") == []
+    with pytest.raises(ConfigurationError, match="no clients"):
+        audit_auth0({"tenant": {"friendly_name": "empty"}}, "empty.json")
     with pytest.raises(ConfigurationError):
         audit_auth0("invalid", "bad.json")
 
@@ -253,7 +253,6 @@ def test_entra_supports_graph_wrapper_array_and_legacy_reply_urls() -> None:
                 "appId": "app-1",
                 "replyUrls": ["http://localhost:3000/cb"],
             },
-            None,
         ],
     }
     assert ids(audit_entra(wrapper, "graph.json")) == {"OIDC-CLIENT-003"}
@@ -322,9 +321,13 @@ def test_token_audit_clean_and_all_rules() -> None:
     assert "rogue.example.test" not in repr(findings)
 
 
-def test_rule_functions_ignore_unrelated_shapes() -> None:
-    assert audit_jwks({}, "empty") == []
-    assert audit_jwks({"keys": [None]}, "empty") == []
-    assert audit_keycloak({}, "empty") == []
-    assert audit_keycloak({"clients": [None]}, "empty") == []
+def test_rule_functions_reject_unrelated_shapes() -> None:
+    for audit, document in (
+        (audit_jwks, {}),
+        (audit_jwks, {"keys": [None]}),
+        (audit_keycloak, {}),
+        (audit_keycloak, {"clients": [None]}),
+    ):
+        with pytest.raises(ConfigurationError, match="empty"):
+            audit(document, "empty")
     assert audit_metadata({"authorization_endpoint": 42}, "partial")

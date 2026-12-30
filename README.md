@@ -14,10 +14,17 @@ JWKS.
 
 ## Quick start
 
-Requires Python 3.10 or newer.
+Requires Python 3.10 or newer. The package is not on PyPI yet; install it from the
+release tag:
 
 ```console
-python -m pip install -e .
+python -m pip install "git+https://github.com/Liam-G/oidc-audit@v0.3.1"
+```
+
+The examples below use files from this repository:
+
+```console
+git clone https://github.com/Liam-G/oidc-audit && cd oidc-audit
 
 # Keycloak realm export
 oidc-audit lint --keycloak examples/bad-realm.json
@@ -33,6 +40,10 @@ oidc-audit lint --auth0 examples/good-auth0.json
 oidc-audit lint --entra examples/bad-entra.json
 oidc-audit lint --entra examples/good-entra.json
 ```
+
+YAML exports are read by a small built-in parser that rejects syntax it does not
+support, such as block strings and anchors. Install PyYAML (the `yaml` extra) to
+read those files.
 
 Audit multiple artifacts together and create a SARIF report:
 
@@ -63,7 +74,8 @@ oidc-audit lint --token "$SAMPLE_JWT" --max-access-token-lifetime 900
 Checks include `alg=none` or unsigned tokens (`OIDC-TOK-001`), signing
 algorithm mismatch against `id_token_signing_alg_values_supported`
 (`OIDC-TOK-002`), missing `exp`/`iss`/`aud` claims (`OIDC-TOK-003`..`005`),
-issuer mismatch (`OIDC-TOK-006`), and excessive token lifetime (`OIDC-TOK-007`).
+issuer mismatch (`OIDC-TOK-006`), excessive token lifetime
+(`OIDC-TOK-007`), and a lifetime that cannot be checked (`OIDC-TOK-008`).
 
 ## Live issuer discovery (read-only & SSRF-hardened)
 
@@ -84,7 +96,8 @@ oidc-audit lint --issuer https://login.example.test/realms/main
   unspecified, and IPv4-mapped IPv6 restricted addresses are blocked by
   default. Pass `--allow-private-ips` (or set `allow-private-ips = true` in
   `oidc-audit.toml`) only when intentionally auditing an internal corporate
-  IdP on a private network.
+  IdP on a private network. The request then goes to the address that was checked,
+  not to a second DNS answer.
 
 Keycloak advertises the implicit response types and the password grant for
 every realm, whatever its clients allow. For a Keycloak issuer (a path ending
@@ -152,7 +165,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: Liam-G/oidc-audit@v0.3.0
+      - uses: Liam-G/oidc-audit@v0.3.1
         with:
           keycloak: examples/good-realm.json
           format: sarif
@@ -163,13 +176,14 @@ jobs:
 
 The action supports `keycloak`, `auth0`, `entra`, `discovery`, `jwks`,
 `issuer`, `token-file`, and `mode: diff` (`baseline`, `current`, `provider`).
+Without `fail-on`, the `config` file decides, and without either the threshold is `low`.
 
 ## Exit codes & policy configuration
 
 | Code | Meaning |
 |---:|---|
 | `0` | No reported finding is at or above the `--fail-on` severity. |
-| `1` | The command or input was invalid, or an operational error occurred. |
+| `1` | The command or input was invalid, or an operational error occurred. A file that is not the kind of export the option expects is an error, not a clean result. |
 | `2` | At least one reported finding is at or above the `--fail-on` severity. |
 
 `--fail-on` defaults to `low`, so info-level findings are reported without

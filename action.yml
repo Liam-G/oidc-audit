@@ -70,9 +70,9 @@ inputs:
     required: false
     default: ""
   fail-on:
-    description: "Minimum severity to fail the workflow with exit code 2"
+    description: "Minimum severity to fail the workflow with exit code 2 (default: the config file, or low)"
     required: false
-    default: "low"
+    default: ""
   max-access-token-lifetime:
     description: "Maximum allowed access-token lifetime in seconds"
     required: false
@@ -144,7 +144,17 @@ runs:
         INPUT_MAX_LIFETIME: ${{ inputs.max-access-token-lifetime }}
         INPUT_DISABLE: ${{ inputs.disable }}
         INPUT_ALLOW_PRIVATE_IPS: ${{ inputs.allow-private-ips }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
       run: |
+        fail() { echo "::error title=oidc-audit::$1"; exit 1; }
+        case "${INPUT_ALLOW_PRIVATE_IPS}" in true|false) ;; *) fail "allow-private-ips must be true or false" ;; esac
+        case "${INPUT_UPLOAD_SARIF}" in true|false) ;; *) fail "upload-sarif must be true or false" ;; esac
+        [ -n "${INPUT_OUTPUT}" ] || fail "output must not be empty"
+        if [ "${INPUT_MODE}" != "diff" ] && [ -n "${INPUT_BASELINE}${INPUT_CURRENT}" ]; then
+          fail "baseline and current need mode: diff"
+        fi
+        # A report left by an earlier step must not be mistaken for this one.
+        rm -f -- "${INPUT_OUTPUT}"
         args=("${INPUT_MODE}")
         if [ "${INPUT_MODE}" = "diff" ]; then
           [ -n "${INPUT_BASELINE}" ] && args+=(--baseline "${INPUT_BASELINE}")
@@ -168,7 +178,7 @@ runs:
         [ -n "${INPUT_FAIL_ON}" ] && args+=(--fail-on "${INPUT_FAIL_ON}")
         [ -n "${INPUT_MAX_LIFETIME}" ] && args+=(--max-access-token-lifetime "${INPUT_MAX_LIFETIME}")
         if [ -n "${INPUT_DISABLE}" ]; then
-          IFS=', ' read -r -a disabled_rules <<< "${INPUT_DISABLE}"
+          read -r -a disabled_rules <<< "$(printf '%s' "${INPUT_DISABLE}" | tr ',\n' '  ')"
           for rule in "${disabled_rules[@]}"; do
             [ -n "${rule}" ] && args+=(--disable "${rule}")
           done
@@ -179,10 +189,11 @@ runs:
         set -e
         echo "exit-code=${status}" >> "${GITHUB_OUTPUT}"
         echo "report-path=${INPUT_OUTPUT}" >> "${GITHUB_OUTPUT}"
+        if [ -s "${INPUT_OUTPUT}" ]; then echo "report-written=true" >> "${GITHUB_OUTPUT}"; fi
 
     - name: Upload SARIF to GitHub Code Scanning
-      if: inputs.format == 'sarif' && inputs.upload-sarif == 'true' && hashFiles(inputs.output) != ''
-      uses: github/codeql-action/upload-sarif@v3
+      if: inputs.format == 'sarif' && inputs.upload-sarif == 'true' && steps.audit.outputs.report-written == 'true'
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ inputs.output }}
         category: ${{ inputs.sarif-category }}

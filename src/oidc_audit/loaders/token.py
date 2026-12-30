@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import base64
-import binascii
-import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from .json_file import ConfigurationError
+from .json_file import ConfigurationError, decode_json
+
+BASE64URL = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 
 
 @dataclass(frozen=True)
@@ -24,14 +25,13 @@ def _decode_json_segment(segment: str, name: str) -> dict[str, Any]:
     if any(char.isspace() for char in segment):
         raise ConfigurationError(f"invalid JWT: whitespace in {name} segment")
     padded = segment + "=" * (-len(segment) % 4)
+    if BASE64URL.fullmatch(segment) is None:
+        raise ConfigurationError(f"invalid JWT: malformed base64url in {name}")
     try:
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
-    except (ValueError, UnicodeEncodeError, binascii.Error) as exc:
+        raw = base64.urlsafe_b64decode(padded)
+    except ValueError as exc:
         raise ConfigurationError(f"invalid JWT: malformed base64url in {name}") from exc
-    try:
-        decoded = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ConfigurationError(f"invalid JWT: {name} is not valid UTF-8 JSON") from exc
+    decoded = decode_json(raw, f"invalid JWT: {name} is not valid UTF-8 JSON")
     if not isinstance(decoded, dict):
         raise ConfigurationError(f"invalid JWT: {name} must be a JSON object")
     return decoded

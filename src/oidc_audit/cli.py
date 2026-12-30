@@ -139,8 +139,8 @@ def _resolved_config(args: argparse.Namespace) -> AuditConfig:
         raise ConfigurationError("--max-access-token-lifetime must be greater than zero")
     timeout_arg = getattr(args, "timeout", None)
     timeout = stored.timeout if timeout_arg is None else timeout_arg
-    if timeout <= 0:
-        raise ConfigurationError("--timeout must be greater than zero")
+    if not 0 < timeout <= 3600:
+        raise ConfigurationError("--timeout must be greater than zero and at most 3600 seconds")
     allow_private_arg = getattr(args, "allow_private_ips", None)
     allow_private = stored.allow_private_ips if allow_private_arg is None else allow_private_arg
     return AuditConfig(
@@ -359,7 +359,7 @@ def run(argv: list[str] | None = None) -> int:
         if args.command == "explain":
             return _explain(args.rule_id, args.format)
         return _rules()
-    except (ConfigurationError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"oidc-audit: error: {exc}", file=sys.stderr)
         return 1
 

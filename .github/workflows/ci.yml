@@ -28,3 +28,45 @@ jobs:
       - run: pytest
       - run: oidc-audit --version && oidc-audit --help && oidc-audit explain OIDC-META-001
       - run: python -m pip install build && python -m build
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: A clean export passes
+        uses: ./
+        with:
+          keycloak: examples/good-realm.json
+          upload-sarif: "false"
+      - name: A bad export fails
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          auth0: examples/bad-auth0.json
+          output: ${{ runner.temp }}/bad.sarif
+          upload-sarif: "false"
+      - name: An unrelated file fails
+        id: unrelated
+        continue-on-error: true
+        uses: ./
+        with:
+          entra: pyproject.toml
+          upload-sarif: "false"
+      - name: The config file decides when fail-on is not set
+        run: printf '[oidc-audit]\nfail-on = "critical"\n' > "${RUNNER_TEMP}/policy.toml"
+      - uses: ./
+        with:
+          discovery: tests/fixtures/bad-discovery.json
+          config: ${{ runner.temp }}/policy.toml
+          disable: |
+            OIDC-META-006
+            OIDC-META-009
+          upload-sarif: "false"
+      - env:
+          BAD: ${{ steps.bad.outcome }} ${{ steps.bad.outputs.exit-code }}
+          UNRELATED: ${{ steps.unrelated.outcome }} ${{ steps.unrelated.outputs.exit-code }}
+        run: |
+          echo "bad: ${BAD}; unrelated: ${UNRELATED}"
+          [ "${BAD}" = "failure 2" ] && [ "${UNRELATED}" = "failure 1" ]
+          test -s "${RUNNER_TEMP}/bad.sarif"

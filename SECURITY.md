@@ -19,7 +19,7 @@ coordinate a fix and disclosure timeline with the reporter.
 
 Secret or private-key disclosure in output, unintended network access, unsafe
 file handling, TLS validation bypass, and dependency compromise are in scope.
-Local-file mode performs no network traffic. Version 0.2 URL mode performs
+Local-file mode performs no network traffic. URL mode performs
 bounded GET requests only to issuer discovery, redirects, and the advertised
 JWKS URI; it never authenticates or submits credentials. Input exports can
 contain credentials and must be protected; `oidc-audit` reports only rule IDs,
