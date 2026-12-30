@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from . import __version__
 from .catalog import RULES
@@ -27,6 +27,14 @@ from .rules.clients import audit_auth0, audit_entra, audit_keycloak
 from .rules.keys import audit_jwks
 from .rules.metadata import audit_metadata
 from .rules.tokens import audit_token
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    """Exit 1 on usage errors: argparse uses 2, which here means that findings exist."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
 
 
 def _add_policy_options(parser: argparse.ArgumentParser) -> None:
@@ -54,7 +62,7 @@ def _add_policy_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="oidc-audit",
         description="Audit OAuth 2.0 and OpenID Connect configurations.",
     )

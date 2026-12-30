@@ -429,3 +429,10 @@ def test_private_addresses_inside_ipv6_are_restricted(
 def test_invalid_port_is_a_clean_error() -> None:
     with pytest.raises(ConfigurationError, match="port"):
         fetching.fetch_json("https://id.test:99999/config")
+
+
+@pytest.mark.parametrize("arguments", [[], ["--nope"], ["lint", "--nope"], ["diff"], ["nope"]])
+def test_usage_errors_do_not_look_like_findings(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.run(arguments)
+    assert stopped.value.code == 1
