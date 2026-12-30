@@ -9,6 +9,7 @@ import socket
 import ssl
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -183,9 +184,39 @@ def test_no_lifetime_goes_unchecked(build: Callable[[Any], Any], audit: Callable
         assert "OIDC-CLIENT-007" in ids(audit(build(value), "input")), str(value)[:30]
     for value in (300, "300", "", None):
         assert "OIDC-CLIENT-007" not in ids(audit(build(value), "input")), value
-    for value in ("1_000_000", "0x1F4240", "24h", "\u0661\u0662", True, [], float("nan")):
+    for value in ("1_000_000", "0x1F4240", "24h", "\u0661\u0662", True, [], float("nan"), -2, "-2"):
         with pytest.raises(ConfigurationError, match="number of seconds"):
             audit(build(value), "input")
+    for value in (-1, -1.0, "-1"):
+        if audit is audit_keycloak:  # valid until the session ends, 10 hours by default
+            assert "OIDC-CLIENT-007" in ids(audit(build(value), "input")), value
+        else:
+            with pytest.raises(ConfigurationError, match="number of seconds"):
+                audit(build(value), "input")
+
+
+@pytest.mark.parametrize(
+    "realm, attributes, expected",
+    [
+        ({}, {}, 36000),
+        ({"ssoSessionMaxLifespan": 0}, {}, 36000),
+        ({"ssoSessionMaxLifespan": 7200}, {}, 7200),
+        ({"ssoSessionMaxLifespan": 600}, {}, None),
+        ({"ssoSessionMaxLifespan": 600, "ssoSessionMaxLifespanRememberMe": 86400}, {}, 86400),
+        ({"clientSessionMaxLifespan": 1800}, {}, 1800),
+        ({"clientSessionMaxLifespan": 1800}, {"client.session.max.lifespan": "3600"}, 3600),
+        ({"clientSessionMaxLifespan": 1800}, {"client.session.max.lifespan": "-1"}, 1800),
+        ({"ssoSessionMaxLifespan": 7200}, {"client.session.max.lifespan": "86400"}, 7200),
+    ],
+)
+def test_keycloak_token_that_lasts_as_long_as_the_session(
+    realm: dict[str, Any], attributes: dict[str, Any], expected: int | None
+) -> None:
+    client = {"clientId": "a", "attributes": attributes}
+    findings = audit_keycloak({"accessTokenLifespan": -1, **realm, "clients": [client]}, "input")
+    details = [item.message for item in findings if item.rule.id == "OIDC-CLIENT-007"]
+    assert len(details) == (expected is not None)
+    assert all(f"lifetime is {expected} seconds" in str(detail) for detail in details)
 
 
 REPLACEMENTS: tuple[Any, ...] = (
@@ -284,6 +315,16 @@ def test_yaml_subset_reads(text: str, expected: Any) -> None:
 def test_yaml_subset_refuses_what_it_cannot_read(text: str) -> None:
     with pytest.raises(ConfigurationError, match=r"oidc-audit\[yaml\]"):
         _parse_yaml_subset(text)
+
+
+@pytest.mark.parametrize("unit", ["1", "_", ".", "1_", "1.", ":1", "0", "-"])
+def test_long_yaml_scalars_are_read_in_linear_time(unit: str) -> None:
+    started = time.process_time()
+    try:
+        _parse_yaml_subset("a: " + unit * 100_000 + "x")
+    except ConfigurationError:
+        pass
+    assert time.process_time() - started < 5
 
 
 @pytest.mark.parametrize("parser", ["pyyaml", "subset"])

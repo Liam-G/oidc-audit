@@ -126,24 +126,51 @@ def _resolve_redirect(redirect: str, root_url: Any) -> str:
     return root_url.rstrip("/") + "/" + redirect.lstrip("/")
 
 
-def _seconds(value: Any, source: str, path: str) -> int | None:
+def _seconds(value: Any, source: str, path: str, *, minimum: int = 0) -> int | None:
     """Read a lifetime. One that cannot be read is an error, or it would pass unchecked."""
     if value is None or value == "":
         return None
+    seconds = _parse_seconds(value)
+    if seconds is None or seconds < minimum:
+        raise ConfigurationError(f"{source}: {path} must be a number of seconds")
+    return seconds
+
+
+def _parse_seconds(value: Any) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if isinstance(value, float) and not math.isnan(value):
         return int(value) if math.isfinite(value) else sys.maxsize
     if isinstance(value, str):
         text = value.strip()
-        if re.fullmatch(r"[-+]?[0-9]+", text):
+        if re.fullmatch(r"\+?[0-9]+|-1", text):
             # int() refuses very long strings; any of them is far over every limit.
             return int(text) if len(text) <= 1000 else sys.maxsize
         match = TIMESPAN_PATTERN.match(text)
         if match:
             days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
             return days * 86400 + hours * 3600 + minutes * 60 + seconds
-    raise ConfigurationError(f"{source}: {path} must be a number of seconds")
+    return None
+
+
+def _keycloak_session_lifetime(
+    realm: dict[str, Any], attributes: dict[str, Any], source: str, path: str
+) -> int:
+    """How long an access token with lifespan -1 is valid: until the session has to end."""
+
+    def positive(container: dict[str, Any], key: str, location: str) -> int:
+        # Keycloak writes 0 or -1 for "not set".
+        return max(_seconds(container.get(key), source, location, minimum=-1) or 0, 0)
+
+    session = positive(realm, "ssoSessionMaxLifespan", "$.ssoSessionMaxLifespan") or 36000
+    session = max(
+        session,
+        positive(realm, "ssoSessionMaxLifespanRememberMe", "$.ssoSessionMaxLifespanRememberMe"),
+    )
+    client_session = positive(
+        attributes, "client.session.max.lifespan", f"{path}.attributes.client.session.max.lifespan"
+    ) or positive(realm, "clientSessionMaxLifespan", "$.clientSessionMaxLifespan")
+    return min(session, client_session or session)
 
 
 def _is_embedded_secret(value: Any) -> bool:
@@ -226,7 +253,9 @@ def audit_keycloak(
     clients = _objects(realm["clients"], source, "$.clients")
     findings: list[Finding] = []
     production = _is_production(realm)
-    realm_lifetime = _seconds(realm.get("accessTokenLifespan"), source, "$.accessTokenLifespan")
+    realm_lifetime = _seconds(
+        realm.get("accessTokenLifespan"), source, "$.accessTokenLifespan", minimum=-1
+    )
     if realm_lifetime is None:
         realm_lifetime = 300
     rotate_refresh = realm.get("revokeRefreshToken") is True
@@ -285,9 +314,12 @@ def audit_keycloak(
             attributes.get("access.token.lifespan"),
             source,
             f"{path}.attributes.access.token.lifespan",
+            minimum=-1,
         )
         if lifetime is None:
             lifetime = realm_lifetime
+        if lifetime == -1:
+            lifetime = _keycloak_session_lifetime(realm, attributes, source, path)
         if lifetime > max_access_token_lifetime:
             findings.append(
                 Finding(
