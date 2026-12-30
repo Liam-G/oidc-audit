@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - A Keycloak access-token lifespan of `-1` was taken for a short one. Such a token
   lasts as long as the session, 10 hours by default, and is now checked as that
   (`OIDC-CLIENT-007`). Other negative lifetimes are errors.
+- Usage errors, such as an unknown option, exit with status 1 as documented, not 2.
 - Fix slow parsing of very long numbers by the built-in YAML reader.
 - The built-in YAML reader refuses numbers that YAML versions read differently, such
   as `010` or `1e9`. Quote them if they are text.

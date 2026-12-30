@@ -247,8 +247,8 @@ exports: `oidc-audit lint --keycloak examples/bad-realm.json`.
 ## Webcracy Auth Audit Suite
 
 `oidc-audit` is part of the **Webcracy Auth Audit Suite** — offline-first,
-CI-ready security linters sharing consistent exit codes, secret-free reporting,
-and SARIF 2.1.0 output:
+CI-ready security linters that exit with `2` for findings, keep secrets out of
+reports, and write SARIF 2.1.0:
 
 - **[jwt-audit](https://github.com/Liam-G/jwt-audit)** — Static and runtime JWT
   security auditor (algorithms, claims, key confusion, and verifier checks).
