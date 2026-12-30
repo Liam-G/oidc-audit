@@ -159,6 +159,35 @@ def test_redirect_uri_that_cannot_be_parsed_is_reported() -> None:
     ]
 
 
+LIFETIMES: tuple[tuple[Callable[[Any], Any], Callable[..., Any]], ...] = (
+    (lambda value: {"accessTokenLifespan": value, "clients": [{"clientId": "a"}]}, audit_keycloak),
+    (
+        lambda value: {
+            "clients": [{"clientId": "a", "attributes": {"access.token.lifespan": value}}]
+        },
+        audit_keycloak,
+    ),
+    (lambda value: [{"name": "a", "token_lifetime": value}], audit_auth0),
+    (
+        lambda value: [{"name": "a", "jwt_configuration": {"lifetime_in_seconds": value}}],
+        audit_auth0,
+    ),
+    (lambda value: {"resourceServers": [{"name": "a", "token_lifetime": value}]}, audit_auth0),
+    (lambda value: {"appId": "a", "accessTokenLifetime": value}, audit_entra),
+)
+
+
+@pytest.mark.parametrize("build, audit", LIFETIMES)
+def test_no_lifetime_goes_unchecked(build: Callable[[Any], Any], audit: Callable[..., Any]) -> None:
+    for value in (86400, 86400.0, "86400", "9" * 19, "9" * 5000, float("inf"), "1.00:00:00"):
+        assert "OIDC-CLIENT-007" in ids(audit(build(value), "input")), str(value)[:30]
+    for value in (300, "300", "", None):
+        assert "OIDC-CLIENT-007" not in ids(audit(build(value), "input")), value
+    for value in ("1_000_000", "0x1F4240", "24h", "\u0661\u0662", True, [], float("nan")):
+        with pytest.raises(ConfigurationError, match="number of seconds"):
+            audit(build(value), "input")
+
+
 REPLACEMENTS: tuple[Any, ...] = (
     *(None, True, 7, float("inf"), "x", "http://["),
     *([], [1], [[]], {}, {"a": 1}),
@@ -222,6 +251,11 @@ def test_no_wrong_type_causes_a_traceback(audit: Callable[..., Any], path: Path)
         ),
         ("---\na: 1\n", {"a": 1}),
         ("secret: @@SECRET@@", {"secret": "@@SECRET@@"}),
+        ("a: 0\nb: -12\nc: 1.5", {"a": 0, "b": -12, "c": 1.5}),
+        *(
+            (f"a: {text}", {"a": text})
+            for text in ("10.0.0.1", "1.2.3", "2024-01-01", "client_1", "1a_b", "e10", "0abc")
+        ),
     ],
 )
 def test_yaml_subset_reads(text: str, expected: Any) -> None:
@@ -243,6 +277,8 @@ def test_yaml_subset_reads(text: str, expected: Any) -> None:
         "a: !!str b",
         "a: 1\n---\na: 2",
         "a: 1\na: 2",
+        *(f"a: {number}" for number in ("1_000_000", "0x1F4240", "010", "1:30:00", ".inf", "1e9")),
+        "a: " + "9" * 2000,
     ],
 )
 def test_yaml_subset_refuses_what_it_cannot_read(text: str) -> None:

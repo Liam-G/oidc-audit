@@ -9,8 +9,15 @@ from typing import Any
 
 from .json_file import ConfigurationError, decode_json, load_text_file
 
-INTEGER = re.compile(r"[-+]?[0-9]+")
-FLOAT = re.compile(r"[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?")
+INTEGER = re.compile(r"[-+]?(?:0|[1-9][0-9]*)")
+FLOAT = re.compile(r"(?:[-+]?[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+][0-9]+)?")
+# Written like a number, but YAML versions disagree on its value or on whether it is one:
+# 010, 0x1F, 1_000, 1:30, 1e9, -.5, .inf
+AMBIGUOUS_NUMBER = re.compile(
+    r"[-+]?(?:0[0-9_]+|0[xXoObB][0-9A-Fa-f_]+|(?=[0-9_.]*[0-9])[0-9_.]*_[0-9_.]*(?:[eE][-+]?[0-9]+)?"
+    r"|[0-9][0-9_]*(?::[0-9]{1,2})+(?:\.[0-9_]*)?|(?:[0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+|\.[0-9]+"
+    r"|\.(?:inf|Inf|INF|nan|NaN|NAN))"
+)
 DOUBLE_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 SINGLE_QUOTED = re.compile(r"'(?:[^']|'')*'")
 
@@ -121,6 +128,8 @@ def _parse_scalar(token: str) -> Any:
         return int(token)
     if FLOAT.fullmatch(token):
         return float(token)
+    if INTEGER.fullmatch(token) or AMBIGUOUS_NUMBER.fullmatch(token):
+        raise ConfigurationError("unsupported number; quote it if it is text")
     return token
 
 

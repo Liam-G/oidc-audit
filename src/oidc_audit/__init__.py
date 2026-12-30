@@ -1,3 +1,3 @@
 """Offline-first OAuth 2.0 and OpenID Connect configuration auditing."""
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

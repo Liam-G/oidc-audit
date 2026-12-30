@@ -73,7 +73,7 @@ PRODUCTION_MARKERS = frozenset(
     }
 )
 
-TIMESPAN_PATTERN = re.compile(r"^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2})$")
+TIMESPAN_PATTERN = re.compile(r"^(?:(\d{1,9})\.)?(\d{1,2}):(\d{2}):(\d{2})$", re.ASCII)
 
 
 def _object(value: Any, source: str, path: str) -> dict[str, Any]:
@@ -126,34 +126,24 @@ def _resolve_redirect(redirect: str, root_url: Any) -> str:
     return root_url.rstrip("/") + "/" + redirect.lstrip("/")
 
 
-def _integer(value: Any, fallback: int) -> int:
-    if isinstance(value, bool):
-        return fallback
-    try:
-        return int(value)
-    except OverflowError:
-        return sys.maxsize
-    except (TypeError, ValueError):
-        return fallback
-
-
-def _optional_seconds(value: Any) -> int | None:
-    if isinstance(value, bool) or value is None:
+def _seconds(value: Any, source: str, path: str) -> int | None:
+    """Read a lifetime. One that cannot be read is an error, or it would pass unchecked."""
+    if value is None or value == "":
         return None
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return value
-    if isinstance(value, float):
+    if isinstance(value, float) and not math.isnan(value):
         return int(value) if math.isfinite(value) else sys.maxsize
     if isinstance(value, str):
-        stripped = value.strip()
-        if re.fullmatch(r"[0-9]{1,18}", stripped):
-            return int(stripped)
-        match = TIMESPAN_PATTERN.match(stripped)
+        text = value.strip()
+        if re.fullmatch(r"[-+]?[0-9]+", text):
+            # int() refuses very long strings; any of them is far over every limit.
+            return int(text) if len(text) <= 1000 else sys.maxsize
+        match = TIMESPAN_PATTERN.match(text)
         if match:
-            days = int(match.group(1) or 0)
-            hours, minutes, seconds = int(match.group(2)), int(match.group(3)), int(match.group(4))
+            days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
             return days * 86400 + hours * 3600 + minutes * 60 + seconds
-    return None
+    raise ConfigurationError(f"{source}: {path} must be a number of seconds")
 
 
 def _is_embedded_secret(value: Any) -> bool:
@@ -236,7 +226,9 @@ def audit_keycloak(
     clients = _objects(realm["clients"], source, "$.clients")
     findings: list[Finding] = []
     production = _is_production(realm)
-    realm_lifetime = _integer(realm.get("accessTokenLifespan"), 300)
+    realm_lifetime = _seconds(realm.get("accessTokenLifespan"), source, "$.accessTokenLifespan")
+    if realm_lifetime is None:
+        realm_lifetime = 300
     rotate_refresh = realm.get("revokeRefreshToken") is True
     for index, client in enumerate(clients):
         path = f"$.clients[{index}]"
@@ -289,7 +281,13 @@ def audit_keycloak(
                     identity=client_identity,
                 )
             )
-        lifetime = _integer(attributes.get("access.token.lifespan"), realm_lifetime)
+        lifetime = _seconds(
+            attributes.get("access.token.lifespan"),
+            source,
+            f"{path}.attributes.access.token.lifespan",
+        )
+        if lifetime is None:
+            lifetime = realm_lifetime
         if lifetime > max_access_token_lifetime:
             findings.append(
                 Finding(
@@ -453,8 +451,14 @@ def audit_auth0(
             )
 
         jwt_config = _object(client.get("jwt_configuration"), source, f"{path}.jwt_configuration")
-        jwt_lifetime = _optional_seconds(jwt_config.get("lifetime_in_seconds"))
-        client_token_lifetime = _optional_seconds(client.get("token_lifetime"))
+        jwt_lifetime = _seconds(
+            jwt_config.get("lifetime_in_seconds"),
+            source,
+            f"{path}.jwt_configuration.lifetime_in_seconds",
+        )
+        client_token_lifetime = _seconds(
+            client.get("token_lifetime"), source, f"{path}.token_lifetime"
+        )
         if client_token_lifetime is not None and client_token_lifetime > max_access_token_lifetime:
             findings.append(
                 Finding(
@@ -505,7 +509,7 @@ def audit_auth0(
     for api_index, api in enumerate(resource_servers):
         api_id = api.get("identifier") or api.get("name") or f"index:{api_index}"
         for field in ("token_lifetime", "token_lifetime_for_web"):
-            lifetime = _optional_seconds(api.get(field))
+            lifetime = _seconds(api.get(field), source, f"$.resourceServers[{api_index}].{field}")
             if lifetime is not None and lifetime > max_access_token_lifetime:
                 findings.append(
                     Finding(
@@ -693,7 +697,7 @@ def audit_entra(
                     )
 
         # Optional accessTokenLifetime
-        lifetime = _optional_seconds(app.get("accessTokenLifetime"))
+        lifetime = _seconds(app.get("accessTokenLifetime"), source, f"{base}.accessTokenLifetime")
         if lifetime is not None and lifetime > max_access_token_lifetime:
             findings.append(
                 Finding(
