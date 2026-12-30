@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.3.1 - 2026-12-30
+
+First published release; 0.3.0 was never tagged. Several inputs that 0.3.0 reported
+as clean are now errors or findings, so a CI job that passed may start to fail.
+
+- **Unrelated files are errors.** `--keycloak`, `--auth0`, `--entra`, and `--jwks`
+  accepted any JSON file and reported no findings. They now exit with status 1, as do
+  malformed entries inside an export, such as `callbacks` written as a string.
+- Report endpoints that are not strings or not valid URLs (`OIDC-META-002`), RSA keys
+  whose modulus cannot be read (`OIDC-KEY-003`), and redirect URIs that cannot be
+  parsed (`OIDC-CLIENT-002`). Check capabilities published as a single string.
+- Add `OIDC-TOK-008` (low): the token lifetime cannot be checked because `iat` is
+  missing, unusable, or not earlier than `exp`.
+- Connect only to the addresses that passed the private-network check. A hostile DNS
+  server could answer the check with a public address and the connection with a
+  private one. NAT64 and 6to4 addresses that lead to private hosts are blocked too.
+- Fix the built-in YAML reader: `- {name: a, callbacks: [...]}` was misread, and
+  multi-line strings or collections could be taken for text. Syntax it does not
+  support is now an error that suggests installing PyYAML.
+- YAML errors name the line but no longer quote it, because it may hold a secret.
+- Fix tracebacks on deeply nested JSON, huge numbers, unexpected value types, and
+  invalid ports.
+- GitHub Action: `fail-on` no longer overrides the config file, invalid boolean inputs
+  are errors, `disable` accepts one rule per line, and reports outside the workspace
+  are uploaded.
+- Releases are created on GitHub with checksums and no longer depend on PyPI.
+
 ## 0.3.0 - 2026-12-29
 
 - Add Auth0 (`--auth0`) loader and client checks supporting `a0deploy` tenant

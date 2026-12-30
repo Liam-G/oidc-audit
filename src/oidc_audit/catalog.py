@@ -436,5 +436,16 @@ RULES = {
             "Long-lived bearer tokens amplify the blast radius of credential leakage, XSS, "
             "or log exposure because stateless verification honors the token until exp.",
         ),
+        _r(
+            "OIDC-TOK-008",
+            Severity.LOW,
+            "Token lifetime cannot be checked",
+            "The sample token's iat claim is missing, is not a usable number, or is not "
+            "earlier than exp.",
+            "Include a numeric iat claim in every issued token and set exp after it.",
+            "RFC7519 §4.1.6",
+            "Without a consistent issue time, neither this audit nor a verifier can tell how "
+            "long the token was meant to live or limit the age of a token it accepts.",
+        ),
     )
 }

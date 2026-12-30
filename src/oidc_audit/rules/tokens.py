@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any, TypeGuard
+from typing import Any
 
 from ..catalog import RULES
 from ..loaders.token import ParsedToken
 from ..models import Finding
 
+# Far beyond any real date, and small enough for exact float arithmetic.
+MAX_TIMESTAMP = 2**53
 
-def _is_number(value: Any) -> TypeGuard[int | float]:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+def _timestamp(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # The comparison is also false for NaN.
+    return value if abs(value) <= MAX_TIMESTAMP else None
 
 
 def audit_token(
@@ -62,9 +68,8 @@ def audit_token(
                     )
                 )
 
-    exp = payload.get("exp")
-    has_exp = _is_number(exp)
-    if not has_exp:
+    exp = _timestamp(payload.get("exp"))
+    if exp is None:
         findings.append(Finding(RULES["OIDC-TOK-003"], source, "$.payload.exp"))
 
     iss = payload.get("iss")
@@ -85,8 +90,10 @@ def audit_token(
     if has_iss and target_issuer is not None and iss != target_issuer:
         findings.append(Finding(RULES["OIDC-TOK-006"], source, "$.payload.iss"))
 
-    iat = payload.get("iat")
-    if _is_number(exp) and _is_number(iat):
+    iat = _timestamp(payload.get("iat"))
+    if exp is not None and (iat is None or iat >= exp):
+        findings.append(Finding(RULES["OIDC-TOK-008"], source, "$.payload.iat"))
+    elif exp is not None and iat is not None:
         lifetime = int(exp - iat)
         if lifetime > max_access_token_lifetime:
             findings.append(

@@ -42,7 +42,9 @@ def test_fetch_json_follows_bounded_redirect(monkeypatch: pytest.MonkeyPatch) ->
     )
     calls: list[tuple[str, float]] = []
 
-    def fake_request(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
+    def fake_request(
+        url: str, timeout: float, addresses: tuple[str, ...] = ()
+    ) -> tuple[int, dict[str, str], bytes]:
         calls.append((url, timeout))
         return next(responses)
 
@@ -70,7 +72,7 @@ def test_loopback_http_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (200, {}, b"{}"),
+        lambda url, timeout, addresses=(): (200, {}, b"{}"),
     )
     assert fetching.fetch_json("http://127.0.0.1:8080/config")[1] == {}
     assert fetching.fetch_json("http://localhost:8080/config")[1] == {}
@@ -90,7 +92,7 @@ def test_fetch_json_reports_bad_responses(
     response: tuple[int, dict[str, str], bytes],
     message: str,
 ) -> None:
-    monkeypatch.setattr(fetching, "_request_once", lambda url, timeout: response)
+    monkeypatch.setattr(fetching, "_request_once", lambda url, timeout, addresses=(): response)
     with pytest.raises(ConfigurationError, match=message):
         fetching.fetch_json("https://id.test/config")
 
@@ -99,7 +101,7 @@ def test_fetch_json_rejects_too_many_redirects(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (302, {"location": "/again"}, b""),
+        lambda url, timeout, addresses=(): (302, {"location": "/again"}, b""),
     )
     with pytest.raises(ConfigurationError, match="too many redirects"):
         fetching.fetch_json("https://id.test/start")
@@ -109,7 +111,7 @@ def test_fetch_json_rejects_https_downgrade(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (302, {"location": "http://localhost/config"}, b""),
+        lambda url, timeout, addresses=(): (302, {"location": "http://localhost/config"}, b""),
     )
     with pytest.raises(ConfigurationError, match="must not redirect"):
         fetching.fetch_json("https://id.test/start")
@@ -172,7 +174,7 @@ def test_loopback_issuer_fetches_its_http_jwks(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (200, {}, json.dumps(responses[url]).encode()),
+        lambda url, timeout, addresses=(): (200, {}, json.dumps(responses[url]).encode()),
     )
     documents = fetching.fetch_issuer(issuer)
     assert documents.jwks_url == jwks_uri
@@ -185,7 +187,9 @@ def test_remote_issuer_cannot_point_jwks_fetch_at_loopback(
     issuer = "https://login.example.test/realms/main"
     requested: list[str] = []
 
-    def fake_request(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
+    def fake_request(
+        url: str, timeout: float, addresses: tuple[str, ...] = ()
+    ) -> tuple[int, dict[str, str], bytes]:
         requested.append(url)
         document = {"issuer": issuer, "jwks_uri": "http://127.0.0.1:9000/internal"}
         return 200, {}, json.dumps(document).encode()
@@ -244,7 +248,11 @@ def test_ssrf_blocks_discovery_redirect_and_https_jwks_to_private_ip(
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (302, {"location": "https://metadata.internal/latest"}, b""),
+        lambda url, timeout, addresses=(): (
+            302,
+            {"location": "https://metadata.internal/latest"},
+            b"",
+        ),
     )
     with pytest.raises(ConfigurationError, match="restricted IP"):
         fetching.fetch_issuer("https://login.example.test/realms/main")
@@ -253,7 +261,9 @@ def test_ssrf_blocks_discovery_redirect_and_https_jwks_to_private_ip(
     issuer = "https://login.example.test/realms/main"
     requested: list[str] = []
 
-    def fake_jwks_ssrf(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
+    def fake_jwks_ssrf(
+        url: str, timeout: float, addresses: tuple[str, ...] = ()
+    ) -> tuple[int, dict[str, str], bytes]:
         requested.append(url)
         doc = {"issuer": issuer, "jwks_uri": "https://127.0.0.1:8443/internal-jwks"}
         return 200, {}, json.dumps(doc).encode()
@@ -264,7 +274,9 @@ def test_ssrf_blocks_discovery_redirect_and_https_jwks_to_private_ip(
     assert requested == [f"{issuer}/.well-known/openid-configuration"]
 
     # 3. Discovery returns an HTTPS jwks_uri that redirects to private IP
-    def fake_jwks_redirect_ssrf(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
+    def fake_jwks_redirect_ssrf(
+        url: str, timeout: float, addresses: tuple[str, ...] = ()
+    ) -> tuple[int, dict[str, str], bytes]:
         if url.endswith("openid-configuration"):
             doc = {"issuer": issuer, "jwks_uri": "https://login.example.test/jwks"}
             return 200, {}, json.dumps(doc).encode()
@@ -292,7 +304,7 @@ def test_allow_private_ips_permits_private_network_issuer(
     monkeypatch.setattr(
         fetching,
         "_request_once",
-        lambda url, timeout: (200, {}, json.dumps(responses[url]).encode()),
+        lambda url, timeout, addresses=(): (200, {}, json.dumps(responses[url]).encode()),
     )
     with pytest.raises(ConfigurationError, match="restricted IP"):
         fetching.fetch_issuer(issuer)

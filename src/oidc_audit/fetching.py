@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
-import json
 import socket
 import ssl
 from dataclasses import dataclass
@@ -12,7 +11,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from . import __version__
-from .loaders import ConfigurationError
+from .loaders import ConfigurationError, decode_json
 from .urls import is_loopback, is_loopback_url, is_restricted_ip, is_secure_url
 
 MAX_RESPONSE_SIZE = 2 * 1024 * 1024
@@ -29,7 +28,11 @@ class IssuerDocuments:
 
 
 def _validate_url(url: str, *, issuer: bool = False) -> str:
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ConfigurationError(f"invalid URL: {str(exc).lower()}") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ConfigurationError("URL must be an absolute HTTP(S) URL")
     if parsed.username or parsed.password or parsed.fragment:
@@ -41,9 +44,14 @@ def _validate_url(url: str, *, issuer: bool = False) -> str:
     return url
 
 
-def _validate_resolved_ips(url: str, *, allow_private_ips: bool) -> None:
+def _validate_resolved_ips(url: str, *, allow_private_ips: bool) -> tuple[str, ...]:
+    """Resolve and check the host, returning the only addresses the request may use.
+
+    Resolving again while connecting would let a hostile DNS server answer with a
+    public address here and a private one there. Empty when any address is allowed.
+    """
     if allow_private_ips:
-        return
+        return ()
     parsed = urlsplit(url)
     host = parsed.hostname
     if host is None:
@@ -55,6 +63,7 @@ def _validate_resolved_ips(url: str, *, allow_private_ips: bool) -> None:
         raise ConfigurationError(f"unable to resolve host {host}: {exc}") from exc
     if not addrinfo:
         raise ConfigurationError(f"host {host} resolved to no addresses")
+    addresses: list[str] = []
     for info in addrinfo:
         raw_address = str(info[4][0]).split("%", 1)[0]
         try:
@@ -66,17 +75,32 @@ def _validate_resolved_ips(url: str, *, allow_private_ips: bool) -> None:
                 f"refusing to fetch restricted IP address for {host}; "
                 "use --allow-private-ips for private networks"
             )
+        addresses.append(raw_address)
+    return tuple(dict.fromkeys(addresses))
 
 
-def _request_once(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]:
+def _connect(addresses: tuple[str, ...], port: int, timeout: float) -> socket.socket:
+    error: OSError | None = None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError as exc:
+            error = exc
+    raise error or OSError("no address to connect to")
+
+
+def _request_once(
+    url: str, timeout: float, addresses: tuple[str, ...] = ()
+) -> tuple[int, dict[str, str], bytes]:
     parsed = urlsplit(url)
     host = parsed.hostname
     if host is None:
         raise ConfigurationError("URL must contain a hostname")
     port = parsed.port
-    if parsed.scheme == "https":
+    context = ssl.create_default_context() if parsed.scheme == "https" else None
+    if context is not None:
         connection: http.client.HTTPConnection = http.client.HTTPSConnection(
-            host, port=port, timeout=timeout, context=ssl.create_default_context()
+            host, port=port, timeout=timeout, context=context
         )
     else:
         connection = http.client.HTTPConnection(host, port=port, timeout=timeout)
@@ -84,6 +108,11 @@ def _request_once(url: str, timeout: float) -> tuple[int, dict[str, str], bytes]
     if parsed.query:
         target = f"{target}?{parsed.query}"
     try:
+        if addresses:
+            # Use a checked address; Host and the TLS certificate still follow the name.
+            connection.sock = _connect(addresses, port or (443 if context else 80), timeout)
+            if context is not None:
+                connection.sock = context.wrap_socket(connection.sock, server_hostname=host)
         connection.request(
             "GET",
             target,
@@ -118,8 +147,8 @@ def fetch_json(
     current = _validate_url(url)
     allow_private = is_loopback_url(current) if allow_private_ips is None else allow_private_ips
     for redirect_count in range(MAX_REDIRECTS + 1):
-        _validate_resolved_ips(current, allow_private_ips=allow_private)
-        status, headers, body = _request_once(current, timeout)
+        addresses = _validate_resolved_ips(current, allow_private_ips=allow_private)
+        status, headers, body = _request_once(current, timeout, addresses)
         if status in {301, 302, 303, 307, 308}:
             location = headers.get("location")
             if location is None:
@@ -133,10 +162,7 @@ def fetch_json(
             continue
         if status != 200:
             raise ConfigurationError(f"GET {current} returned HTTP {status}")
-        try:
-            document = json.loads(body.decode("utf-8"))
-        except (UnicodeError, json.JSONDecodeError) as exc:
-            raise ConfigurationError(f"invalid JSON returned by {current}: {exc}") from exc
+        document = decode_json(body, f"invalid JSON returned by {current}")
         if not isinstance(document, dict):
             raise ConfigurationError(f"top-level JSON value from {current} must be an object")
         return current, document
