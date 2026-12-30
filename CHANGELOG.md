@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.3.2 - 2026-12-30
+
+- Token lifetimes that cannot be read as a number of seconds, such as `24h` or
+  `1_000_000` in YAML, were not checked. They are now errors.
+- A Keycloak access-token lifespan of `-1` was taken for a short one. Such a token
+  lasts as long as the session, 10 hours by default, and is now checked as that
+  (`OIDC-CLIENT-007`). Other negative lifetimes are errors.
+- Fix slow parsing of very long numbers by the built-in YAML reader.
+- The built-in YAML reader refuses numbers that YAML versions read differently, such
+  as `010` or `1e9`. Quote them if they are text.
+
 ## 0.3.1 - 2026-12-30
 
 First published release; 0.3.0 was never tagged. Several inputs that 0.3.0 reported

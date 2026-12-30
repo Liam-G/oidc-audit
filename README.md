@@ -18,7 +18,7 @@ Requires Python 3.10 or newer. The package is not on PyPI yet; install it from t
 release tag:
 
 ```console
-python -m pip install "git+https://github.com/Liam-G/oidc-audit@v0.3.1"
+python -m pip install "git+https://github.com/Liam-G/oidc-audit@v0.3.2"
 ```
 
 The examples below use files from this repository:
@@ -165,7 +165,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: Liam-G/oidc-audit@v0.3.1
+      - uses: Liam-G/oidc-audit@v0.3.2
         with:
           keycloak: examples/good-realm.json
           format: sarif
