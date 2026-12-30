@@ -6,6 +6,7 @@ import base64
 import copy
 import json
 import socket
+import ssl
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -320,8 +321,11 @@ def test_pinned_request_keeps_the_host_name(monkeypatch: pytest.MonkeyPatch) -> 
 def test_pinned_tls_is_verified_against_the_host_name(monkeypatch: pytest.MonkeyPatch) -> None:
     names: list[str] = []
 
-    class Context:
-        def wrap_socket(self, sock: Any, server_hostname: str) -> Any:
+    class Context(ssl.SSLContext):
+        def __new__(cls) -> Context:
+            return super().__new__(cls, ssl.PROTOCOL_TLS_CLIENT)
+
+        def wrap_socket(self, sock: Any, server_hostname: str, **_: Any) -> Any:  # type: ignore[override]
             names.append(server_hostname)
             raise OSError("stop here")
 
